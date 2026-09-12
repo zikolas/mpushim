@@ -1,8 +1,6 @@
 @echo off
-rem UART 3F8 = COM1 - never on a box whose COMRADE link is COM1
+rem MPU-232 dongle on COM1 (UART 3F8, divisor 3) - never on a box whose COMRADE link is COM1
 C:\MPUSHIM\JEMM386.EXE LOAD NOEMS
-cd \MPUSHIM
-JLOAD QPIEMU.DLL
+C:\MPUSHIM\JLOAD.EXE C:\MPUSHIM\QPIEMU.DLL
 C:\MPUSHIM\HDPMI32I.EXE -r -x -v
 C:\MPUSHIM\MPUSHIM.EXE /UART=3F8 /DIV=3 %1 %2
-cd \

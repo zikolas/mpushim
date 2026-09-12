@@ -70,6 +70,9 @@ interrupts do not have the IOPL-0 `POPFD` hole that heal exists for). It is
 detected first and used alone; `/NOVD` ignores it and uses the QPI + HDPMI
 pair instead. VDPMI executes RDTSC and RDMSR with no CPUID guard, so it needs
 a Pentium; the QPI + HDPMI stack is 386+ and runs on a Pentium unchanged.
+Give VDPMI `/X=` with the card enabler's memory window so it stays out of its
+hands (`go/GOEVDP.BAT` does), and `/DPMIMEM=nn` if the 64M of XMS it takes by
+default is more than the box has.
 
 Where to get the hosts: JEMM386, JLOAD and the QPIEMU.DLL module ship
 together in [Jemm](https://github.com/Baron-von-Riedesel/Jemm); HDPMI16i and
@@ -100,7 +103,7 @@ normally afterwards and select **MPU-401 / General MIDI at 330**. Removal is a
 reboot.
 
 ```
-legacy/MPUSHIM.COM [/UART=250] [/MPU=330] [/DIV=24] [/U]
+legacy/MPUSHIM.COM [/UART=250] [/MPU=330] [/DIV=n] [/STRIDE=n] [/SYNTH[=id]] [/U]
 ```
 
 A standalone 1.6 KB real-mode TSR, for QPI-only stacks with no DPMI host.

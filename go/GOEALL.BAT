@@ -1,4 +1,5 @@
 @echo off
+rem EXP GAME/MIDI: all three trap worlds; JEMM loaded here with the card window kept out of UMB
 C:\MPUSHIM\JEMM386.EXE LOAD NOEMS X=DC00-DFFF
 C:\MPUSHIM\EXPGXGO.COM /PCIC /W=DC00
 C:\MPUSHIM\JLOAD.EXE C:\MPUSHIM\QPIEMU.DLL

@@ -1,4 +1,5 @@
 @echo off
+rem EXP GAME/MIDI: 32-bit protected-mode games only (HDPMI32I)
 C:\MPUSHIM\EXPGXGO.COM /PCIC
 C:\MPUSHIM\HDPMI32I.EXE -r -x
 C:\MPUSHIM\MPUSHIM.EXE /UART=250 %1 %2

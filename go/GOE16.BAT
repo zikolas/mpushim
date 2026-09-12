@@ -1,4 +1,5 @@
 @echo off
+rem EXP GAME/MIDI: 16-bit protected-mode games only (HDPMI16I + MPUSHM16)
 C:\MPUSHIM\EXPGXGO.COM /PCIC
 C:\MPUSHIM\HDPMI16I.EXE -r -x
 C:\MPUSHIM\MPUSHM16.COM /UART=250 %1 %2
