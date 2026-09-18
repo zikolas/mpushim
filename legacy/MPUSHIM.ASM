@@ -383,11 +383,13 @@ init:
         les  di, [oldtrap]            ; the handler before us, back in
         mov  ax, 1A07h
         call far [qpient]
-.qpifail:
-        mov  si, m_qpifail
-        call errout
+        ; a refused trap means the port has a handler already (QPIEMU's
+        ; port-status call is a stub that never says so beforehand)
 .taken:
         mov  si, m_taken
+        call errout
+.qpifail:
+        mov  si, m_qpifail
         call errout
 
 ;==========================================================================
