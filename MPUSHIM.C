@@ -1,4 +1,4 @@
-/* MPUSHIM 0.4 - the WHOLE MPU-401 (UART mode) facade in one binary: an
+/* MPUSHIM 0.8 - the WHOLE MPU-401 (UART mode) facade in one binary: an
  * MPU-401 at 330h over a plain serial UART (the EXP GAME/MIDI G3's hidden
  * UART at 250h, or a COM port + an MPU-232 dongle), for BOTH worlds:
  *
@@ -148,8 +148,11 @@ volatile unsigned long  g_tr_lin = 0;    /* its linear address                  
 volatile unsigned long  g_tr_idx = 0;    /* next entry to write (ring of 1024)     */
 volatile unsigned char  g_nofifo = 0;    /* 1 = the old drop-on-nesting behaviour  */
 volatile unsigned char  g_tr1    = 0;    /* 1 = stop tracing once the ring fills   */
-/* The transmit queue.  256 bytes, byte indices, so the ring wraps by itself. */
-volatile unsigned char  g_fifo[256];
+volatile unsigned char  g_vd     = 0;    /* 1 = the VDPMI registration is armed    */
+/* The transmit queue: 256 slots, byte indices, so the ring wraps by itself.
+ * A slot is one word: the byte in the low half, a "stored" flag in the
+ * high half, written together - o_tx_hw says why. */
+volatile unsigned short g_fifo[256];
 volatile unsigned char  g_fhead = 0;
 volatile unsigned char  g_ftail = 0;
 volatile unsigned char  g_drain = 0;     /* 1 = somebody is already draining it */
@@ -340,7 +343,7 @@ asm(
 "   pop  ebp                                                        \n"
 "   retf                                                            \n"
 "                                                                   \n"
-/* BL -> the UART transmitter, through a 256-byte queue.
+/* BL -> the UART transmitter, through a 256-slot queue.
  *
  * The queue exists because under VDPMI a trap handler CAN be preempted -
  * unlike HDPMI, which dispatches with the real IF clear.  A game whose music
@@ -351,6 +354,24 @@ asm(
  * and the FIRST caller in drains the whole queue; a nested caller appends
  * and returns immediately.  Order is preserved, nothing is lost, and the
  * inner caller is never made to wait.
+ *
+ * Nesting is strictly LIFO - the nested call runs to completion before the
+ * outer one resumes - and each of the three places where that could still
+ * lose a byte is closed by a single instruction, which a uniprocessor never
+ * splits (an interrupt lands only between instructions):
+ *  - taking a slot: XADD, so two callers can never read the same head.
+ *    VDPMI only - Pentium-class by the host's own requirements; the HDPMI
+ *    path cannot nest and keeps the plain 386 sequence;
+ *  - the gap between taking a slot and filling it: the slot carries a
+ *    "stored" flag, written together with the byte as one word, and a
+ *    drainer that reaches an unfilled slot stops there - its owner is
+ *    below on the stack and drains it on resuming;
+ *  - owning the drain: XCHG to take it, and after releasing it the queue
+ *    is looked at once more, so a byte queued behind the drainer's back
+ *    always has an owner.
+ * (2026-09-18, code review: a nested enqueue between the read and the
+ * write of the head index reused the outer caller's slot; its byte was
+ * lost, and a byte queued during the release sat unsent until the next.)
  *
  * The drain waits for THRE with a ~1.5-byte-time bound and drops a byte only
  * if the UART is genuinely dead - the bound guards absent hardware, nothing
@@ -380,20 +401,34 @@ asm(
 "   push edx                                                        \n"
 "   cmp  byte ptr [_g_nofifo], 0                                    \n"
 "   jne  o_tx_direct                                                \n"
-"   movzx eax, byte ptr [_g_fhead]                                  \n"
-"   mov  cl, al                                                     \n"
-"   inc  cl                                                         \n"
-"   cmp  cl, [_g_ftail]        # queue full? (256 bytes: never seen)\n"
+"   mov  al, [_g_fhead]        # slots in use                       \n"
+"   sub  al, [_g_ftail]                                             \n"
+"   cmp  al, 0xFF              # queue full? (255 in flight: never seen)\n"
 "   je   o_tx_ret                                                   \n"
-"   mov  [_g_fifo+eax], bl                                          \n"
-"   mov  [_g_fhead], cl                                             \n"
-"   cmp  byte ptr [_g_drain], 0                                     \n"
-"   jne  o_tx_ret              # nested: the outer drain takes it   \n"
-"   mov  byte ptr [_g_drain], 1                                     \n"
+"   mov  bh, 1                 # the slot word: BL byte, BH stored  \n"
+"   cmp  byte ptr [_g_vd], 0                                        \n"
+"   je   o_tx_slot_plain                                            \n"
+"   mov  al, 1                                                      \n"
+"   xadd byte ptr [_g_fhead], al  # take a slot in ONE instruction  \n"
+"   jmp  o_tx_store                                                 \n"
+"o_tx_slot_plain:                                                   \n"
+"   mov  al, [_g_fhead]        # HDPMI: nothing can preempt this    \n"
+"   inc  byte ptr [_g_fhead]                                        \n"
+"o_tx_store:                                                        \n"
+"   movzx eax, al                                                   \n"
+"   mov  [_g_fifo+eax*2], bx   # byte and flag together             \n"
+"o_tx_claim:                                                        \n"
+"   mov  al, 1                                                      \n"
+"   xchg al, [_g_drain]        # claim the drain in ONE instruction \n"
+"   test al, al                                                     \n"
+"   jnz  o_tx_ret              # nested: the outer drain takes it   \n"
 "o_tx_loop:                                                         \n"
-"   mov  al, [_g_ftail]                                             \n"
+"   movzx eax, byte ptr [_g_ftail]                                  \n"
 "   cmp  al, [_g_fhead]                                             \n"
 "   je   o_tx_end              # queue empty: done                  \n"
+"   mov  bx, [_g_fifo+eax*2]                                        \n"
+"   test bh, bh                # taken but not stored yet: its owner\n"
+"   jz   o_tx_end              # (below us on the stack) drains it  \n"
 "   mov  dx, [_g_lsr]          # LSR, wherever the stride puts it   \n"
 "   mov  ecx, 800              # ~1ms of reads >> one byte time     \n"
 "o_tx_wait:                                                         \n"
@@ -402,21 +437,29 @@ asm(
 "   jnz  o_tx_pop                                                   \n"
 "   dec  ecx                                                        \n"
 "   jnz  o_tx_wait                                                  \n"
-"   movzx eax, byte ptr [_g_ftail]   # UART dead: drop one, stop    \n"
-"   inc  al                                                         \n"
-"   mov  [_g_ftail], al                                             \n"
+"   call o_tx_free             # UART dead: drop one, stop          \n"
 "   jmp  o_tx_end                                                   \n"
 "o_tx_pop:                                                          \n"
-"   movzx eax, byte ptr [_g_ftail]                                  \n"
-"   mov  bl, [_g_fifo+eax]                                          \n"
-"   inc  al                                                         \n"
-"   mov  [_g_ftail], al                                             \n"
+"   call o_tx_free                                                  \n"
 "   mov  dx, [_g_uart]         # THR                                \n"
 "   mov  al, bl                                                     \n"
 "   out  dx, al                                                     \n"
 "   jmp  o_tx_loop                                                  \n"
+"o_tx_free:                    # empty the tail slot, advance the tail\n"
+"   movzx eax, byte ptr [_g_ftail]                                  \n"
+"   mov  word ptr [_g_fifo+eax*2], 0                                \n"
+"   inc  al                                                         \n"
+"   mov  [_g_ftail], al                                             \n"
+"   ret                                                             \n"
 "o_tx_end:                                                          \n"
-"   mov  byte ptr [_g_drain], 0                                     \n"
+"   mov  byte ptr [_g_drain], 0   # release, then look once more:   \n"
+"   movzx eax, byte ptr [_g_ftail]                                  \n"
+"   cmp  al, [_g_fhead]                                             \n"
+"   je   o_tx_ret              # still empty: done                  \n"
+"   cmp  byte ptr [_g_fifo+eax*2+1], 0                              \n"
+"   je   o_tx_ret              # taken, not stored: its owner's     \n"
+"   jmp  o_tx_claim            # queued behind our back: take it    \n"
+"                              # back, unless a newer caller has it \n"
 "o_tx_ret:                                                          \n"
 "   pop  edx                                                        \n"
 "   pop  ecx                                                        \n"
@@ -1083,7 +1126,9 @@ static int vdpmi_install(void)
     g_vd_old     = oldoff;
     g_vd_old_sel = oldsel;
 
+    g_vd = 1;                    /* o_tx takes queue slots with XADD */
     if (!vd_set_handler(mycs, (unsigned long)&mpushim_vd_handler)) {
+        g_vd = 0;
         outs("VDPMI trap: not armed - the host refused the handler\n");
         return 0;
     }
@@ -1091,6 +1136,7 @@ static int vdpmi_install(void)
         if (!vd_set_trap(g_data + i, 1)) {
             while (i-- > 0) vd_set_trap(g_data + i, 0);
             vd_set_handler(oldsel, oldoff);           /* put the chain back */
+            g_vd = 0;
             outs("VDPMI trap: not armed - the host refused the ports\n");
             return 0;
         }
@@ -1291,7 +1337,7 @@ int main(int argc, char **argv)
             g_synth = (unsigned short)((parse_hex(a + 6) << 8) | 0x01);
         else if (keymatch(a, "SYNTH")) g_synth = 0xBD01;
         else {
-            outs("MPUSHIM 0.7 - MPU-401 facade over a serial UART, all trap worlds.\n"
+            outs("MPUSHIM 0.8 - MPU-401 facade over a serial UART, all trap worlds.\n"
                  "  MPUSHIM [/UART=250] [/MPU=330] [/DIV=n] [/STRIDE=n] [/NORM] [/NOPM]\n"
                  "  /UART  = serial UART base I/O port (default 250)\n"
                  "  /MPU   = MPU-401 base the game expects (default 330)\n"
@@ -1399,7 +1445,7 @@ int main(int argc, char **argv)
         }
     }
 
-    outs("MPUSHIM 0.7: MPU-401 ");
+    outs("MPUSHIM 0.8: MPU-401 ");
     outhex(g_data, 3);
     outs("/");
     outhex(g_stat, 3);
