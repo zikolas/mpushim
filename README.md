@@ -70,6 +70,10 @@ interrupts do not have the IOPL-0 `POPFD` hole that heal exists for). It is
 detected first and used alone; `/NOVD` ignores it and uses the QPI + HDPMI
 pair instead. VDPMI executes RDTSC and RDMSR with no CPUID guard, so it needs
 a Pentium; the QPI + HDPMI stack is 386+ and runs on a Pentium unchanged.
+`/SYNTH` sinks refuse VDPMI: the protected-mode side reaches the synth by
+reflecting through DPMI 0300h, which VDPMI can preempt, so under VDPMI a
+synth sink would cover real-mode games only. A wavetable card on a Pentium
+wants the JEMM + HDPMI stack; VDPMI is for UART sinks.
 Give VDPMI `/X=` with the card enabler's memory window so it stays out of its
 hands (`go/GOEVDP.BAT` does), and `/DPMIMEM=nn` if the 64M of XMS it takes by
 default is more than the box has.
@@ -89,10 +93,13 @@ HDPMI32i `-v` so it takes memory via VCPI instead.
 ## Usage
 
 ```
-MPUSHIM [/UART=250] [/MPU=330] [/DIV=n] [/NORM] [/NOPM] [/NOVD] [/NOCLI]
+MPUSHIM [/UART=250] [/MPU=330] [/DIV=n] [/STRIDE=n] [/SYNTH[=id]]
+        [/NORM] [/NOPM] [/NOVD] [/NOCLI]
   /UART  serial UART base I/O port (default 250)
   /MPU   MPU-401 base the game expects (default 330; status = base+1)
   /DIV   reprogram the UART divisor for 31250 baud
+  /STRIDE UART register spacing: 1 (normal) or 2 (a 16550 on a 16-bit window)
+  /SYNTH deliver to a resident INT 2Fh synth (default id BDh) instead of a UART
   /NORM  skip the real-mode side      /NOPM  skip the protected-mode side
   /NOVD  ignore VDPMI; use the QPI + HDPMI pair instead
   /NOCLI skip the DOS/4G PUSHFD/CLI/POPFD interrupt heal
@@ -106,8 +113,9 @@ reboot.
 legacy/MPUSHIM.COM [/UART=250] [/MPU=330] [/DIV=n] [/STRIDE=n] [/SYNTH[=id]] [/U]
 ```
 
-A standalone 1.6 KB real-mode TSR, for QPI-only stacks with no DPMI host.
-Unlike the EXE it can unload itself. Keep it out of the shim's own directory:
+A standalone 2.3 KB real-mode TSR, for QPI-only stacks with no DPMI host.
+Unlike the EXE it can unload itself; it refuses to install twice, or over
+ports another driver already traps. Keep it out of the shim's own directory:
 DOS runs `MPUSHIM.COM` in preference to `MPUSHIM.EXE` when both are present
 and you type the bare name.
 
