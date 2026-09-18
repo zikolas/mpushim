@@ -116,7 +116,8 @@
 #define RBLOB_STAT   8
 #define RBLOB_SYNTH 14    /* MIDI sink: 0 = the UART, else the INT 2Fh AX  */
 #define RBLOB_LSR   16    /* LSR offset from the UART base: 5, or 10 at stride 2 */
-#define RBLOB_ENTRY  18   /* QPI handler entry offset inside the blob */
+#define RBLOB_OLD   18    /* the QPI handler before us, far (ofs, seg); seg 0 = none */
+#define RBLOB_ENTRY  22   /* QPI handler entry offset inside the blob */
 
 /* Lock every page of this program at startup and keep sbrk from moving the
  * image.  The trap handler can be entered at any time - including while
@@ -943,7 +944,12 @@ static int find_qpi(void)
  * the bench, the go32 transfer buffer sits at PSP+100h under HDPMI, so
  * nothing inside our own conventional image is safely reusable.  Returns
  * 1 if armed; 0 (reason printed) if the V86 side is left alone - which
- * is not fatal, the PM side still installs. */
+ * is not fatal, the PM side still installs.
+ * QPI has ONE handler slot for the whole host, so the blob is told who held
+ * it before us and passes every port that is not ours down to them - the
+ * slot changing hands is how a later client once swallowed every MPU trap
+ * (VSBPCM, 2026-08-31), and the same thing the other way round stood open
+ * until 2026-09-18. */
 static int rm_install(void)
 {
     __dpmi_regs r;
@@ -987,6 +993,8 @@ static int rm_install(void)
     _farpokew(_dos_ds, home + RBLOB_STAT, g_stat);
     _farpokew(_dos_ds, home + RBLOB_SYNTH, g_synth);
     _farpokew(_dos_ds, home + RBLOB_LSR, (unsigned short)(g_lsr - g_uart));
+    _farpokew(_dos_ds, home + RBLOB_OLD, oldofs);        /* the chain */
+    _farpokew(_dos_ds, home + RBLOB_OLD + 2, oldseg);
 
     memset(&r, 0, sizeof r);
     r.x.ax = 0x1A07;                               /* set trap handler */

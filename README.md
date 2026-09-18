@@ -232,6 +232,11 @@ shim (`MPUSHM16.ASM`) as a .COM.
   32-bit program can never register a trap for a 16-bit game. `MPUSHM16` is a
   plain .COM that becomes a 16-bit DPMI client itself and installs FAR16
   handlers. Both may be resident together; load HDPMI16 first.
+- QPI has one trap-handler slot for the whole host. Both real-mode shims (the
+  core inside `MPUSHIM.EXE` and `legacy/MPUSHIM.COM`) pass ports they do not
+  own to the handler that held the slot before them, so another QPI client -
+  a Sound Blaster emulator, say - can be loaded before or after them, provided
+  it chains the same way (vsbhda-pcmcia does).
 - Not covered: MPU-401 **intelligent mode**, and VCPI-only extenders.
 
 ## Provenance and licence

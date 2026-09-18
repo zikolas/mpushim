@@ -24,6 +24,8 @@
 ;  CL bits 3-5 = word/dword/string (absorbed), AL = value for OUT; RETF,
 ;  with AL = the byte handed back for an IN.  Runs in the guest's V86
 ;  context with unknown DS/SS; preserves everything except AL on IN.
+;  QPI has ONE handler slot for the whole host, so a port that is not ours
+;  is passed to the handler that held the slot before us (oldtrap).
 ;
 ;  (C) 2026 zikolas.  GNU General Public License v2 - see COPYING.
 ;  Provenance: see MPUSHIM.C.  This file is original work; the QPI
@@ -47,22 +49,31 @@ synthax   dw 0                        ; +14  MIDI sink: 0 = the UART, else the
 lsr_off   dw 5                        ; +16  LSR offset from uart_base: 5, or
                                       ;      10 for a 16550 with registers 2
                                       ;      apart (/STRIDE=2, TDK MC-8000)
+oldtrap   dd 0                        ; +18  the QPI handler before us (far);
+                                      ;      segment 0 = there was none
 
-        times 18-($-$$) db 0          ; assembler guard: entry stays at +18
+        times 22-($-$$) db 0          ; assembler guard: entry stays at +22
 
-; ---- the QPI trap handler (entry: blob offset 18) ------------------------
+; ---- the QPI trap handler (entry: blob offset 22) ------------------------
+; Every trapped port in the host lands here, ours and any other client's.
+; A port that is not ours goes to whoever held the slot before us, with the
+; registers exactly as they arrived; with nobody there it cannot have been
+; trapped, so the access is absorbed.
 handler:
-        test cl, 38h                  ; word/dword/string: not modelled
-        jnz  .absorb
         cmp  dx, cs:[mpu_data]
         je   .data
         cmp  dx, cs:[mpu_stat]
         je   .stat
+        cmp  word cs:[oldtrap+2], 0
+        je   .absorb
+        jmp  far [cs:oldtrap]
 .absorb:
-        retf                          ; never chain: no hardware behind us
+        retf                          ; ours, not modelled: no hardware behind us
 
 ; ---- MPU data port --------------------------------------------------------
 .data:
+        test cl, 38h                  ; word/dword/string: not modelled
+        jnz  .absorb
         test cl, 4
         jz   .data_in
         push ax                       ; OUT: MIDI byte -> UART, paced
@@ -88,6 +99,8 @@ handler:
 
 ; ---- MPU status/command port ----------------------------------------------
 .stat:
+        test cl, 38h
+        jnz  .absorb
         test cl, 4
         jz   .stat_in
         cmp  al, 0FFh                 ; reset
