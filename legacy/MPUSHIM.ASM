@@ -1,5 +1,5 @@
 ;==========================================================================
-;  MPUSHIM 0.1 - a resident MPU-401 (UART mode) facade over a plain serial
+;  MPUSHIM 0.2 - a resident MPU-401 (UART mode) facade over a plain serial
 ;  UART, for DOS games that expect an MPU-401 at 330h.
 ;
 ;  Many PCMCIA "MIDI" cards (e.g. the EXP GAME/MIDI G3) expose only a raw
@@ -106,23 +106,26 @@ synthax   dw 0                        ; MIDI sink: 0 = the UART, else the AX
 ;  (the ABI's return path).
 ;==========================================================================
 trap_handler:
-        ; A byte access to one of our two ports is the only thing that can
-        ; arrive here (we trapped exactly 330h/331h).  There is no real MPU
-        ; hardware behind them, so anything we don't model - including the
-        ; nonsensical word/dword access - is simply absorbed (RETF), never
-        ; chained (the prior QPI handler may be null, and passing a phantom
-        ; MPU port to hardware is wrong regardless).
-        test cl, 38h                  ; word/dword/string access?
-        jnz  .absorb                  ; not a byte MPU access - eat it
+        ; QPI has ONE handler slot for the whole host, so every trapped port
+        ; lands here - ours and any other client's.  A port that is not ours
+        ; goes to whoever held the slot before us, registers untouched; with
+        ; nobody there it cannot have been trapped, so absorb.  Our own two
+        ; ports have no real MPU hardware behind them, so what we don't model
+        ; - the nonsensical word/dword access - is absorbed too (RETF).
         cmp  dx, cs:[mpu_data]
         je   .data
         cmp  dx, cs:[mpu_stat]
         je   .stat
+        cmp  word cs:[oldtrap+2], 0
+        je   .absorb
+        jmp  far [cs:oldtrap]
 .absorb:
         retf
 
 ; ---- MPU data port (330h) -----------------------------------------------
 .data:
+        test cl, 38h                  ; word/dword/string access? eat it
+        jnz  .absorb
         test cl, 4
         jz   .data_in
         ; OUT: a MIDI data byte -> the UART transmitter
@@ -140,6 +143,8 @@ trap_handler:
 
 ; ---- MPU status/command port (331h) -------------------------------------
 .stat:
+        test cl, 38h
+        jnz  .absorb
         test cl, 4
         jz   .stat_in
         ; OUT: an MPU command byte.
@@ -292,6 +297,32 @@ init:
         mov  [oldtrap], di
         mov  [oldtrap+2], es
 
+        ; a resident copy of us holding the slot means we are already in
+        mov  ax, es
+        or   ax, ax
+        jz   .fresh
+        cmp  word [es:103h], 'MS'
+        jne  .fresh
+        cmp  word [es:105h], 'HM'
+        jne  .fresh
+        mov  si, m_already
+        call errout
+.fresh:
+
+        ; the two MPU ports free? a trap already there belongs to someone else
+        mov  dx, [mpu_data]
+        mov  ax, 1A08h
+        call far [qpient]
+        jc   .qpifail
+        or   bl, bl
+        jnz  .taken
+        mov  dx, [mpu_stat]
+        mov  ax, 1A08h
+        call far [qpient]
+        jc   .qpifail
+        or   bl, bl
+        jnz  .taken
+
         ; --- install ours (ES:DI = trap_handler in our segment) ---------
         push cs
         pop  es
@@ -300,13 +331,15 @@ init:
         call far [qpient]
         jc   .qpifail
 
-        ; --- trap the two MPU ports -------------------------------------
+        ; --- trap the two MPU ports; a refusal undoes only what we did --
         mov  dx, [mpu_data]
         mov  ax, 1A09h
         call far [qpient]
+        jc   .undo_handler
         mov  dx, [mpu_stat]
         mov  ax, 1A09h
         call far [qpient]
+        jc   .undo_data
 
         ; --- report -----------------------------------------------------
         mov  si, m_ok1
@@ -342,8 +375,19 @@ init:
         mov  ax, 3100h
         int  21h
 
+.undo_data:
+        mov  dx, [mpu_data]
+        mov  ax, 1A0Ah
+        call far [qpient]
+.undo_handler:
+        les  di, [oldtrap]            ; the handler before us, back in
+        mov  ax, 1A07h
+        call far [qpient]
 .qpifail:
         mov  si, m_qpifail
+        call errout
+.taken:
+        mov  si, m_taken
         call errout
 
 ;==========================================================================
@@ -739,7 +783,7 @@ r_lsr     db 0
 ushift    db 0                        ; 0 = registers 1 byte apart (/STRIDE=1),
                                       ; 1 = 2 bytes apart (/STRIDE=2)
 
-m_banner    db 'MPUSHIM 0.1 - MPU-401 facade, real-mode (V86) only',13,10,0
+m_banner    db 'MPUSHIM 0.2 - MPU-401 facade, real-mode (V86) only',13,10,0
 m_help      db 'Usage: MPUSHIM [/UART=250] [/MPU=330] [/DIV=24] [/SYNTH]',13,10
             db '               [/STRIDE=n] [/U] [/?]',13,10
             db '  /UART=hex  serial UART base (default 250h)',13,10
@@ -754,6 +798,8 @@ m_help      db 'Usage: MPUSHIM [/UART=250] [/MPU=330] [/DIV=24] [/SYNTH]',13,10
             db 'enabled first (EXPG3GO /PCIC - native UART, no /MPU).',13,10,0
 m_noqpi     db 'No QPI port-trap host found. Load VDPMI (or QEMM/QPIEMU).',13,10,0
 m_qpifail   db 'QPI call failed - cannot (un)install the port trap.',13,10,0
+m_already   db 'MPUSHIM is already resident (/U unloads it).',13,10,0
+m_taken     db 'MPU ports already trapped by another driver.',13,10,0
 m_deaduart  db 'WARNING: UART LSR reads FF - is the card enabled? '
             db '(run EXPG3GO /PCIC)',13,10,0
 m_ok1       db 'Installed: MPU-401 at ',0
