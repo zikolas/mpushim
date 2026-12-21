@@ -68,7 +68,7 @@
         cpu  386
         org  100h
 
-%define VERSION '0.3'
+%define VERSION '0.4'
 
 start:  jmp  init
 
@@ -226,6 +226,40 @@ i_ret:
         retf
 
 ;==========================================================================
+; CLI trap: heal the IOPL-0 PUSHF/CLI...POPF hole (HDPMI vendor fn 9).
+; DERIVED WORK: the 16-bit form of MPUSHIM.C's mpushim_cli_handler, which
+; follows VSBHDA's _hdpmi_CliHandler (src/stackio.asm), (C) Baron-von-
+; Riedesel, GNU GPL v2: the same "was the CLI preceded by PUSHF?" test with
+; the same 9Ch / 589Ch opcode constants, and the same re-enable via DPMI
+; 0901h.  HDPMI16i runs clients at IOPL 0, where a ring-3 POPF cannot
+; restore IF, so PUSHF ... CLI ... POPF leaves interrupts off for good: a
+; dead machine (Tyrian at level start).  HDPMI calls this on the client's
+; stack with a plain 16-bit IRET frame, IP just past the CLI.
+;==========================================================================
+cli_handler:
+        push ds
+        push si
+        push bp
+        mov  bp, sp
+        lds  si, [bp+6]              ; client CS:IP
+        cmp  si, 3
+        jb   c_leave
+        cmp  word [si-3], 589Ch      ; pushf / pop ax / cli
+        je   c_sti
+        cmp  byte [si-2], 9Ch        ; pushf / cli
+        jne  c_leave
+c_sti:
+        push ax
+        mov  ax, 0901h
+        int  31h
+        pop  ax
+c_leave:
+        pop  bp
+        pop  si
+        pop  ds
+        iret
+
+;==========================================================================
 ; BL -> the UART transmitter.  Waits for THRE with a bound of several byte
 ; times and drops only if the UART is genuinely dead.  Preserves AX/CX/DX
 ; so the handlers can keep the error code in CX across a call.
@@ -321,6 +355,8 @@ m_nomem    db 'Not enough memory for the DPMI host data.',13,10,'$'
 m_nopm     db 'Could not enter protected mode.',13,10,'$'
 m_noapi    db 'No HDPMI vendor API (is this HDPMI16i, the IOPL-0 build?).',13,10,'$'
 m_notrap   db 'Trap refused - ports already trapped, or no free range.',13,10,'$'
+m_cliok    db 'PM CLI heal: armed.',13,10,'$'
+m_clino    db 'PM CLI heal: not supported by this host.',13,10,'$'
 m_ok       db 'PM trap: armed. Resident.',13,10,'$'
 m_syn      db 'MIDI -> the resident INT 2Fh synth; test note sent.',13,10,'$'
 m_help     db 'MPUSHM16 [/UART=250] [/MPU=330] [/DIV=n] [/STRIDE=n] [/SYNTH[=id]]',13,10
@@ -597,6 +633,19 @@ api_got:
         mov  ax, 6
         call far [api_ptr]
         jc   e_notrap
+
+;--- CLI heal: fn 9, BL = 0, CX:EDX = FAR16 handler.  Optional ------------
+        mov  ax, 9
+        xor  bx, bx
+        mov  cx, cs
+        xor  edx, edx
+        mov  dx, cli_handler
+        call far [api_ptr]
+        mov  dx, m_cliok
+        jnc  cli_said
+        mov  dx, m_clino
+cli_said:
+        call say
 
 ;--- lock the image: a trap can land at any time, including while another
 ;--- client owns the machine, so none of it may ever be absent -----------
