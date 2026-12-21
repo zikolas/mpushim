@@ -240,6 +240,12 @@ shim (`MPUSHM16.ASM`) as a .COM.
   32-bit program can never register a trap for a 16-bit game. `MPUSHM16` is a
   plain .COM that becomes a 16-bit DPMI client itself and installs FAR16
   handlers. Both may be resident together; load HDPMI16 first.
+- HDPMI16i runs 16-bit clients at IOPL 0 too, so the `PUSHF` / `CLI` /
+  `POPF` critical section leaves interrupts off for good there as well:
+  Tyrian dead at a level start, keyboard and Ctrl-Alt-Del included.
+  `MPUSHM16` 0.4 registers the same CLI heal with HDPMI16i (`PM CLI heal:
+  armed`). HDPMI keeps one CLI handler per host; any 16-bit shim that
+  registers the same heal can hold it.
 - QPI has one trap-handler slot for the whole host. Both real-mode shims (the
   core inside `MPUSHIM.EXE` and `legacy/MPUSHIM.COM`) pass ports they do not
   own to the handler that held the slot before them, so another QPI client -
@@ -255,8 +261,9 @@ shim (`MPUSHM16.ASM`) as a .COM.
 It is GPL rather than permissive because two pieces of it derive from GPL v2
 sources, each attributed at the function it belongs to.
 
-First, the DOS/4G CLI heal
-in `mpushim_cli_handler()` is derived from **VSBHDA**'s `_hdpmi_CliHandler`
+First, the CLI heal
+in `mpushim_cli_handler()` (32-bit) and `cli_handler` in `MPUSHM16.ASM`
+(16-bit) is derived from **VSBHDA**'s `_hdpmi_CliHandler`
 (`src/stackio.asm`), Copyright (C) Baron-von-Riedesel, GPL v2 — the same
 register discipline, the same "was this CLI preceded by a PUSHFD?" test with
 the same opcode constants, and the same re-enable through DPMI 0901h. The
